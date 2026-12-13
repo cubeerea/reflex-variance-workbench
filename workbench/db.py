@@ -58,13 +58,15 @@ def adopt_unversioned(engine: sa.Engine) -> bool:
     """Stamp a pre-migration database at head. Returns True if it was stamped.
 
     Does nothing to an empty database (the migrations create it) or to one that
-    already has a version (the migrations upgrade it).
+    already records a revision (the migrations upgrade it).
 
     Raises:
         SchemaDriftError: The app's tables exist but differ from the models.
     """
     tables = set(sa.inspect(engine).get_table_names())
-    if VERSION_TABLE in tables or not tables & set(SQLModel.metadata.tables):
+    # Judge by the recorded revision, not by the version table: Reflex's startup
+    # schema check (``alembic check``) can leave an empty alembic_version behind.
+    if current_revision(engine) is not None or not tables & set(SQLModel.metadata.tables):
         return False
     with engine.begin() as conn:
         diff = schema_diff(conn)

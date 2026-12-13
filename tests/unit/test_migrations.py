@@ -71,6 +71,16 @@ def test_pre_migration_database_is_adopted_with_its_rows(engine):
     assert db.adopt_unversioned(engine) is False
 
 
+def test_adopted_even_if_an_empty_version_table_exists(engine):
+    """Reflex's startup ``alembic check`` creates alembic_version with no row."""
+    SQLModel.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
+    assert db.adopt_unversioned(engine) is True
+    assert db.current_revision(engine) == db.script_directory().get_current_head()
+    upgrade_to_head(engine)
+
+
 def test_drifted_pre_migration_database_is_refused(engine):
     SQLModel.metadata.create_all(engine)
     with engine.begin() as conn:
