@@ -7,7 +7,7 @@ audit. *(Forward Deployed Engineer case study.)*
 
 ```
 ERP CSV + POS CSV + Promo JSON
-        │  engine/feeds.py (join on PO / settlement id)
+        │  engine/feeds.py (join on PO + SKU line / settlement id)
         ▼
 Tier 1  engine/invariants.py   deterministic gate: UOM normalization, idempotency, currency,
         │                       sign, double-dip, RMA, orphan keys, RBAC $ limits,
@@ -82,6 +82,18 @@ expired promo. A test enforces that order.
 * **The audit log can't be quietly edited.** ORM-level guards refuse UPDATE and DELETE, and a
   SHA-256 hash chain catches raw-SQL tampering (tested). "Reset demo" archives rows and
   deletes nothing.
+  Writers take a lock on a one-row chain head before they read the previous hash, so
+  concurrent writers can't fork the chain (a 4-thread test checks this).
+* **Some blocks can't be paid out by anyone.** A duplicate settlement, a currency mismatch
+  or a row that failed processing can be rejected or disputed, but no role can override it
+  to `approve_settlement` or `apply_promo_credit`, whatever reason is given.
+* **One bad row never sinks a batch.** Unparseable cells and invalid dates fail schema
+  validation for that row only, which is blocked as `MALFORMED_PAYLOAD` with a note naming
+  the field. A row that crashes during processing is quarantined as `PROCESSING_ERROR`. A
+  batch that dies mid-run is marked `failed` and audited, not left `processing`.
+* **Injection checks run on normalized text.** NFKC folding and stripping zero-width
+  characters close look-alike bypasses. The patterns match commands ("Auto-approve this
+  credit", `'; DROP TABLE`), not memos that only mention the words.
 * **Human corrections become regressions.** Export writes the corrected label to
   `tests/evals/golden_dataset.jsonl`, and pytest parametrizes over that file automatically.
 * `PROPOSED_ACTIONS` adds `dispute_deduction` to the PRD's four actions. Expired promos,

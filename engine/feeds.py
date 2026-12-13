@@ -1,9 +1,15 @@
 """Multi-source feed adapters: ERP CSV + POS CSV + Promo/terms JSON -> ReconCase.
 
 The three files are what a customer's systems actually hand over. They are
-joined on ``pos.po_number -> erp.po_number``; deductions, contract terms and
-context are keyed by ``pos_settlement_id``. A POS row whose PO is missing from
-the ERP file becomes a case with ``erp=None`` (Tier 1 blocks it as an orphan).
+joined on the ERP line ``(po_number, sku_code)``: a PO can carry several SKU
+lines. If the POS SKU has no exact line, the contract's SKU alias map is tried,
+then a PO with a single ERP line is used as-is (Tier 1 flags the SKU mismatch).
+Deductions, contract terms and context are keyed by ``pos_settlement_id``. A
+POS row with no ERP line becomes a case with ``erp=None`` (Tier 1 blocks it).
+
+Parsing is per row: a value that can't be coerced (``settled_qty="ten"``) is
+left as the raw string, so that one row fails schema validation and is
+quarantined as MALFORMED_PAYLOAD while the rest of the upload goes through.
 """
 
 from __future__ import annotations
@@ -34,14 +40,18 @@ def _coerce(row: dict[str, str]) -> dict[str, Any]:
         if k is None:
             continue
         v = "" if v is None else v
-        if k in INT_FIELDS:
-            out[k] = int(v) if v.strip() else None
-        elif k in FLOAT_FIELDS:
-            out[k] = float(v) if v.strip() else 0.0
-        elif k == "shipments_json":
-            out["shipments"] = json.loads(v) if v.strip() else []
-        else:
-            out[k] = v
+        try:
+            if k in INT_FIELDS:
+                out[k] = int(v) if v.strip() else None
+            elif k in FLOAT_FIELDS:
+                out[k] = float(v) if v.strip() else 0.0
+            elif k == "shipments_json":
+                out["shipments"] = json.loads(v) if v.strip() else []
+            else:
+                out[k] = v
+        except ValueError:  # json.JSONDecodeError is a ValueError too
+            # Keep the raw text: schema validation rejects this row only.
+            out["shipments" if k == "shipments_json" else k] = v
     return {k: v for k, v in out.items() if v is not None}
 
 
@@ -73,7 +83,24 @@ def write_feeds(cases: list[dict[str, Any]], out_dir: Path = FEEDS_DIR) -> None:
 
 def cases_from_feeds(erp_csv: str, pos_csv: str, promo_json: str) -> list[dict[str, Any]]:
     """Join three raw feed texts into case dicts (validated later by Tier 1)."""
-    erp_rows = {r["po_number"]: _coerce(r) for r in csv.DictReader(io.StringIO(erp_csv))}
+    erp_lines: dict[tuple[str, str], dict[str, Any]] = {}
+    erp_by_po: dict[str, list[dict[str, Any]]] = {}
+    for r in csv.DictReader(io.StringIO(erp_csv)):
+        row = _coerce(r)
+        po, sku = r.get("po_number") or "", r.get("sku_code") or ""
+        erp_lines[(po, sku)] = row
+        erp_by_po.setdefault(po, []).append(row)
+
+    def match_erp(pos: dict[str, Any], aliases: dict[str, str]) -> dict[str, Any] | None:
+        po, sku = str(pos.get("po_number", "")), str(pos.get("sku_code", ""))
+        if (po, sku) in erp_lines:
+            return erp_lines[(po, sku)]
+        alias = aliases.get(sku) if isinstance(aliases, dict) else None
+        if alias and (po, alias) in erp_lines:
+            return erp_lines[(po, alias)]
+        lines = erp_by_po.get(po, [])
+        return lines[0] if len(lines) == 1 else None  # ambiguous multi-line PO: no guess
+
     terms = json.loads(promo_json or "{}").get("settlements", {})
     cases = []
     for i, raw in enumerate(csv.DictReader(io.StringIO(pos_csv)), start=1):
@@ -83,7 +110,7 @@ def cases_from_feeds(erp_csv: str, pos_csv: str, promo_json: str) -> list[dict[s
             "case_id": t.get("case_id") or f"ROW-{i:04d}",
             "category": t.get("category", ""), "title": t.get("title", ""),
             "description": t.get("description", ""),
-            "erp": erp_rows.get(pos.get("po_number", "")),
+            "erp": match_erp(pos, (t.get("contracts") or {}).get("sku_aliases") or {}),
             "pos": pos,
             "deductions": t.get("deductions", []),
             "contracts": t.get("contracts", {}),

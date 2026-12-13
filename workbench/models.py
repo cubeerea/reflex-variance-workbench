@@ -96,3 +96,22 @@ class AuditLog(SQLModel, table=True):
     timestamp: datetime = Field(default_factory=utcnow, index=True)
     prev_hash: str = ""
     entry_hash: str = ""
+
+
+class AuditChainHead(SQLModel, table=True):
+    """Single-row lock for the audit chain.
+
+    ``write_audit`` UPDATEs this row before it reads the previous entry's hash.
+    The UPDATE takes the database write lock (SQLite) or a row lock (Postgres)
+    and holds it until the caller commits, so two writers can never both
+    chain onto the same previous entry and fork the log.
+    """
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    seq: int = 0
+
+
+sa.event.listen(
+    AuditChainHead.__table__, "after_create",
+    sa.DDL("INSERT INTO auditchainhead (id, seq) VALUES (1, 0)"),
+)
