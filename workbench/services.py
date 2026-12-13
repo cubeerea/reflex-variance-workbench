@@ -22,10 +22,17 @@ from engine.llm_judge import LLMJudge
 from engine.pipeline import GOLDEN_PATH, reconcile
 from engine.schemas import PROPOSED_ACTIONS, ROLE_LIMITS_USD, Outcome, ReconCase
 
-from .models import AuditLog, ReconciliationBatch, VarianceRecord, utcnow
+from .models import AuditChainHead, AuditLog, ReconciliationBatch, VarianceRecord, utcnow
 
 OPEN_STATUSES = ("needs_review", "blocked_invariant", "auto_matched")
 MIN_REASON_LEN = 10
+
+# Actions that release money to the retailer.
+PAYING_ACTIONS = frozenset({"approve_settlement", "apply_promo_credit"})
+# Hard blocks no role may resolve with a paying action, reason or not: paying
+# a duplicate is a double payment, a currency mismatch has no FX rate on file,
+# and a row that failed processing was never actually checked.
+NO_PAYOUT_VIOLATIONS = ("DUPLICATE_IDEMPOTENCY_KEY", "CURRENCY_MISMATCH_", "PROCESSING_ERROR")
 
 
 class ActionDenied(Exception):
@@ -86,10 +93,27 @@ def _entry_digest(e: AuditLog) -> str:
     return hashlib.sha256(body.encode()).hexdigest()
 
 
+def _lock_chain(session: Session) -> None:
+    """Serialize audit writers until the caller's transaction ends.
+
+    Without this, two sessions can read the same last entry and both chain
+    onto it, which forks the log and makes ``verify_audit_chain`` fail. The
+    UPDATE takes SQLite's write lock (other writers wait on the busy timeout)
+    or a Postgres row lock (under READ COMMITTED the waiter's next SELECT then
+    sees the committed entry), so the read-then-insert below is atomic.
+    """
+    res = session.execute(sa.update(AuditChainHead).where(AuditChainHead.id == 1)
+                          .values(seq=AuditChainHead.seq + 1))
+    if res.rowcount == 0:  # table predates the after_create seed row
+        session.add(AuditChainHead(id=1, seq=1))
+        session.flush()
+
+
 def write_audit(session: Session, *, actor_role: str, action: str,
                 variance_record_id: Optional[int] = None, batch_id: Optional[int] = None,
                 previous_state: str = "", new_state: str = "",
                 override_reason: Optional[str] = None, detail: str | dict = "") -> AuditLog:
+    _lock_chain(session)
     last = session.exec(select(AuditLog).order_by(AuditLog.id.desc()).limit(1)).first()
     entry = AuditLog(
         variance_record_id=variance_record_id, batch_id=batch_id, actor_role=actor_role,
@@ -200,8 +224,13 @@ def ingest_case(session: Session, batch: ReconciliationBatch, raw: dict[str, Any
                         variance_record_id=rec.id, batch_id=batch.id, new_state=rec.triage_status,
                         detail={"violations": out.invariant_violations})
             return rec
-    out = reconcile(case, judge, seen_settlement_ids=seen_ids, known_erp_pos=known_erp_pos)
-    rec = record_from_outcome(batch.id, case, out, _sanitized_payload(case, out, seen_ids))
+    try:
+        # Pure computation: nothing has touched the session yet, so a failure
+        # here quarantines this one row instead of aborting the batch.
+        out = reconcile(case, judge, seen_settlement_ids=seen_ids, known_erp_pos=known_erp_pos)
+        rec = record_from_outcome(batch.id, case, out, _sanitized_payload(case, out, seen_ids))
+    except Exception as e:  # noqa: BLE001
+        return quarantine_row(session, batch, case, e, seen_ids=seen_ids)
     session.add(rec)
     session.flush()
     seen_ids.add(case.pos.pos_settlement_id)
@@ -232,6 +261,47 @@ def ingest_case(session: Session, batch: ReconciliationBatch, raw: dict[str, Any
                             "citations_verified": jr.citations_verified if jr else None,
                             "flags": out.review_flags})
     return rec
+
+
+def quarantine_row(session: Session, batch: ReconciliationBatch, case: ReconCase,
+                   error: BaseException, *, seen_ids: set[str]) -> VarianceRecord:
+    """Record a row that crashed during processing as a hard block a human must
+    look at, so one bad row never stops or hides the rest of the batch."""
+    msg = sanitize_text(f"{type(error).__name__}: {error}")[:300]
+    rec = VarianceRecord(
+        batch_id=batch.id, case_id=case.case_id, category=case.category,
+        title=case.title or "Row failed processing",
+        sku_code=sanitize_text(case.pos.sku_code), retailer_name=sanitize_text(case.pos.retailer_name),
+        po_number=sanitize_text(case.pos.po_number),
+        pos_settlement_id=sanitize_text(case.pos.pos_settlement_id),
+        pos_settled_usd=round(case.pos.settled_amount, 2),
+        triage_status="blocked_invariant", tier1_status="blocked_invariant",
+        invariant_violations=json.dumps(["PROCESSING_ERROR"]),
+        tier1_notes=json.dumps([f"PROCESSING_ERROR: {msg}"]),
+        judge_mode="skipped",
+        payload_json=json.dumps({"raw": sanitize_text(case.model_dump_json(exclude={"expected"}))[:400]}),
+    )
+    session.add(rec)
+    session.flush()
+    seen_ids.add(case.pos.pos_settlement_id)
+    write_audit(session, actor_role="system_ai", action="ROW_QUARANTINED",
+                variance_record_id=rec.id, batch_id=batch.id, new_state=rec.triage_status,
+                detail={"error": msg})
+    return rec
+
+
+def fail_batch(session: Session, batch_id: int, error: BaseException | str) -> None:
+    """Mark a batch that died mid-run as failed (instead of 'processing' forever)."""
+    batch = session.get(ReconciliationBatch, batch_id)
+    if batch is None or batch.status != "processing":
+        return
+    msg = sanitize_text(str(error) if isinstance(error, str)
+                        else f"{type(error).__name__}: {error}")[:300]
+    batch.status = "failed"
+    session.add(batch)
+    write_audit(session, actor_role="system_ai", action="BATCH_FAILED", batch_id=batch.id,
+                previous_state="processing", new_state="failed", detail={"error": msg})
+    session.commit()
 
 
 def finalize_batch(session: Session, batch: ReconciliationBatch) -> ReconciliationBatch:
@@ -359,6 +429,13 @@ def override(session: Session, record_id: int, role: str, new_action: str,
     if rec.triage_status == "blocked_invariant" and role != "finance_manager":
         _deny(session, rec, role, "RBAC_HARD_INVARIANT_MANAGER_ONLY",
               "Only a Finance Manager may override a hard-invariant block.", "override")
+    if new_action in PAYING_ACTIONS:
+        hard = [v for v in json.loads(rec.invariant_violations or "[]")
+                if v.startswith(NO_PAYOUT_VIOLATIONS)]
+        if hard:
+            _deny(session, rec, role, "NON_OVERRIDABLE_INVARIANT",
+                  f"{', '.join(hard)} can't be resolved with {new_action}: no role may release "
+                  f"payment on this row. Reject or dispute it instead.", "override")
     if new_action == "approve_settlement":
         code = rbac_violation(role, rec.exposure_usd)
         if code:
@@ -408,6 +485,9 @@ def export_to_golden(session: Session, record_id: int, role: str,
     if rec.triage_status not in ("approved", "overridden", "rejected"):
         raise ActionDenied("UNRESOLVED", "Resolve the row (approve or override) before exporting "
                                          "it as a labelled eval case.")
+    if "PROCESSING_ERROR" in json.loads(rec.invariant_violations or "[]"):
+        raise ActionDenied("NOT_REPRODUCIBLE", "This row failed processing, so Tier 1 can't "
+                                               "reproduce its label. Fix the feed and re-run it.")
     case = golden_case(rec)
     ReconCase.model_validate(case)  # never write an invalid case
     path.parent.mkdir(parents=True, exist_ok=True)

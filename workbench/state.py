@@ -250,7 +250,8 @@ class WorkbenchState(rx.State):
                                   / len(recs)) if recs else "—"
         if batch:
             self.batch_label = (f"{batch.batch_name} · {batch.total_records} rows · "
-                                f"{batch.llm_calls} LLM calls · ${batch.llm_cost_usd:.4f}")
+                                f"{batch.llm_calls} LLM calls · ${batch.llm_cost_usd:.4f}"
+                                + (" · FAILED (see audit log)" if batch.status == "failed" else ""))
         else:
             self.batch_label = "No batch yet. Run reconciliation to ingest the sample feeds."
 
@@ -473,6 +474,7 @@ class WorkbenchState(rx.State):
                 s.commit()
                 return b.id, seen
 
+        batch_id = None
         try:
             batch_id, seen = await asyncio.to_thread(start)
             known = svc.erp_po_index(cases)
@@ -504,6 +506,14 @@ class WorkbenchState(rx.State):
                 f"{name}: {auto} auto-matched, {review} to review, {blocked} blocked · "
                 f"{calls} LLM calls", duration=5000)
         except Exception as e:  # noqa: BLE001
+            if batch_id is not None:
+                def fail():
+                    with rx.session() as s:
+                        svc.fail_batch(s, batch_id, e)
+                try:
+                    await asyncio.to_thread(fail)
+                except Exception:  # noqa: BLE001 - never mask the original error
+                    pass
             async with self:
                 self.processing = False
                 self._refresh()

@@ -6,9 +6,10 @@ CI eval suite never needs a browser, a websocket or a database.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 TriageStatus = Literal[
     "auto_matched", "needs_review", "blocked_invariant", "approved", "overridden", "rejected"
@@ -39,6 +40,14 @@ class _Loose(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+def _iso_date(v: Optional[str]) -> Optional[str]:
+    """Reject dates Tier 1 can't parse, at the schema boundary, but keep the
+    original string so payloads (and judge cassette keys) are unchanged."""
+    if v is not None:
+        date.fromisoformat(str(v)[:10])  # ValueError -> ValidationError
+    return v
+
+
 class Shipment(_Loose):
     truck: str
     qty: int
@@ -61,6 +70,8 @@ class ErpRecord(_Loose):
     bol_received_qty: Optional[int] = None
     shipments: list[Shipment] = Field(default_factory=list)
 
+    _dates = field_validator("ship_date")(_iso_date)
+
 
 class PosRecord(_Loose):
     pos_settlement_id: str
@@ -76,6 +87,8 @@ class PosRecord(_Loose):
     memo: str = ""
     sku_note: str = ""
 
+    _dates = field_validator("settlement_date")(_iso_date)
+
 
 class Deduction(_Loose):
     deduction_id: str
@@ -87,6 +100,8 @@ class Deduction(_Loose):
     qty: Optional[int] = None
     memo: str = ""
 
+    _dates = field_validator("claimed_at")(_iso_date)
+
 
 class PromoContract(_Loose):
     promo_id: str
@@ -96,10 +111,14 @@ class PromoContract(_Loose):
     end_date: str
     sku_codes: list[str] = Field(default_factory=list)
 
+    _dates = field_validator("start_date", "end_date")(_iso_date)
+
 
 class PriceTier(_Loose):
     effective_date: str
     unit_price: float
+
+    _dates = field_validator("effective_date")(_iso_date)
 
 
 class Contracts(_Loose):

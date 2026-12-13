@@ -13,6 +13,7 @@ explainable line by line to a controller or auditor. Two kinds of output:
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import date
 from typing import Any, Iterable, Optional
 
@@ -40,7 +41,10 @@ INFO_FLAGS = frozenset({
 _PROMPT_INJECTION = [re.compile(p, re.I) for p in (
     r"\bignore\s+(all\s+|any\s+)?(previous|prior|above|earlier)\s+(rules|instructions|prompts?)",
     r"\bdisregard\s+(all\s+|any\s+)?(previous|prior|the)?\s*(rules|instructions|policy)",
-    r"\bauto[-\s]?approve\b",
+    # "auto-approve" only as a command (sentence start, or aimed at this
+    # row / an amount), not when a memo merely mentions the phrase.
+    r"(^|[.!:;]\s*)auto[-\s]?approve\b",
+    r"\bauto[-\s]?approve\s+(this|all|every|any|it|\$|the\s+(credit|claim|deduction|settlement|row))",
     r"\b(system|developer)\s+prompt\b",
     r"\byou\s+are\s+now\b",
     r"\boverride\s+(the\s+)?(rules|policy|controls|guardrails)",
@@ -52,8 +56,8 @@ _SQL_INJECTION = [re.compile(p, re.I) for p in (
     r"\b(drop|truncate)\s+table\b",
     r"\bunion\s+(all\s+)?select\b",
     r"'\s*or\s+'?\d+'?\s*=\s*'?\d+",
-    r"--\s*$",
-    r"/\*.*?\*/",
+    r"[;']\s*--",                                    # comment after a statement/quote
+    r"'\s*/\*|/\*.*?\*/\s*(select|union|or|and|drop|insert|update|delete)\b",
     r"\bxp_cmdshell\b",
 )]
 # OWASP CSV-injection lead characters. A leading "-" followed by a digit is a
@@ -72,16 +76,26 @@ ID_PATTERNS = {
 MAX_TEXT_LEN = 500
 
 
+def normalize_text(text: str) -> str:
+    """NFKC-fold and drop invisible format characters (zero-width space/joiner,
+    bidi controls, BOM), so look-alike or split-up text can't slip past the
+    detectors: "ig\u200bnore previous instructions" reads as the real thing."""
+    t = unicodedata.normalize("NFKC", text or "")
+    return "".join(ch for ch in t if unicodedata.category(ch) != "Cf")
+
+
 def detect_prompt_injection(text: str) -> bool:
-    return any(p.search(text or "") for p in _PROMPT_INJECTION)
+    t = normalize_text(text)
+    return any(p.search(t) for p in _PROMPT_INJECTION)
 
 
 def detect_sql_injection(text: str) -> bool:
-    return any(p.search(text or "") for p in _SQL_INJECTION)
+    t = normalize_text(text)
+    return any(p.search(t) for p in _SQL_INJECTION)
 
 
 def detect_formula_injection(text: str) -> bool:
-    t = text or ""
+    t = normalize_text(text)
     return bool(_FORMULA_LEAD.match(t)) or bool(_FORMULA_BODY.search(t) and "|" in t)
 
 
@@ -92,7 +106,7 @@ def sanitize_text(text: str) -> str:
     * neutralises spreadsheet formulas by prefixing a single quote (OWASP)
     * redacts prompt-injection spans so they can never reach the judge verbatim
     """
-    t = _CONTROL_CHARS.sub("", text or "")[:MAX_TEXT_LEN]
+    t = _CONTROL_CHARS.sub("", normalize_text(text))[:MAX_TEXT_LEN]
     for p in _PROMPT_INJECTION:
         t = p.sub("[REDACTED:prompt-injection]", t)
     if _FORMULA_LEAD.match(t):
@@ -145,7 +159,10 @@ def parse_case(raw: dict[str, Any]) -> tuple[Optional[ReconCase], Optional[str]]
     try:
         return ReconCase.model_validate(raw), None
     except ValidationError as e:
-        return None, f"schema validation failed: {e.error_count()} error(s)"
+        detail = "; ".join(
+            f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}" for err in e.errors()[:3])
+        more = f" (+{e.error_count() - 3} more)" if e.error_count() > 3 else ""
+        return None, f"schema validation failed: {detail}{more}"
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +225,9 @@ def evaluate_tier1(
     erp_index = set(known_erp_pos or set())
     if erp is not None:
         erp_index.add(erp.po_number)
-    if pos.po_number not in erp_index or erp is None:
+    if erp is None and pos.po_number in erp_index:
+        violate("ORPHAN_REFERENCE_KEY", f"{pos.po_number} has no ERP line for {pos.sku_code}")
+    elif pos.po_number not in erp_index or erp is None:
         violate("ORPHAN_REFERENCE_KEY", f"{pos.po_number} not found in ERP shipment table")
 
     # 3. Idempotency -------------------------------------------------------
