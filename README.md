@@ -27,7 +27,8 @@ HITL    workbench/             Reflex UI: RBAC-gated approve / override (reason 
 uv venv --python 3.12 .venv && source .venv/bin/activate   # Python 3.12 (Reflex 0.12)
 uv pip install -r requirements.txt
 python seed_data/generate_adversarial_20.py   # regenerates the 20 cases and the 3 raw feeds
-python -m pytest tests/ -q                    # 90 tests: 20 adversarial cases plus unit tests
+python -m pytest tests/ -q                    # 125 tests: 20 adversarial cases plus unit tests
+reflex db migrate                             # optional: the app also migrates on first load
 reflex run                                    # http://localhost:3000
 ```
 
@@ -103,12 +104,21 @@ expired promo. A test enforces that order.
 * Tables are plain SQLModel because `rx.Model` is deprecated as of Reflex 0.9.2.
   `rx.session()` is still the access path. The theme is configured on
   `RadixThemesPlugin` (0.12 idiom).
+* **The schema is versioned with Reflex's Alembic migrations.** `alembic/` was created by
+  `reflex db init`. After changing a model, run `reflex db makemigrations --message "..."`,
+  review the revision, and commit it. The app applies pending revisions on first load (the
+  same `upgrade head` as `reflex db migrate`). A database created before migrations existed
+  is adopted: its schema is checked against the models, then it's stamped at head with its
+  rows kept. If the schema differs, it's refused rather than stamped. Tests run the revisions
+  against a scratch database and fail if they don't build exactly the models' schema, so a
+  forgotten migration fails CI.
 
 ## Deploy
 
 ```bash
 reflex login            # one-time, free Reflex Cloud account
 reflex deploy           # set DATABASE_URL for Postgres; SQLite is the zero-config default
+                        # migrations apply on first load, or run `reflex db migrate` at release
 # fallback: reflex export --no-zip  → static frontend + backend you can containerize
 ```
 

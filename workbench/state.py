@@ -16,7 +16,7 @@ import json
 from typing import Any, Optional
 
 import reflex as rx
-from sqlmodel import SQLModel, col, func, select
+from sqlmodel import col, func, select
 
 from engine.evals import run_suite
 from engine.feeds import ERP_FILE, POS_FILE, PROMO_FILE, cases_from_feeds, load_feed_dir
@@ -25,6 +25,7 @@ from engine.pipeline import PrefetchedJudge, judge_concurrency, plan_judge_calls
 from engine.schemas import PROPOSED_ACTIONS, ROLE_LABELS, ROLE_LIMITS_USD
 
 from . import services as svc
+from .db import ensure_schema
 from .models import AuditLog, ReconciliationBatch, VarianceRecord
 
 svc.install_audit_guards()
@@ -32,12 +33,10 @@ _DB_READY = False
 
 
 def ensure_db() -> None:
-    """Zero-config bootstrap: create tables if they don't exist yet."""
+    """Apply the Reflex (Alembic) migrations once per process; see ``workbench/db.py``."""
     global _DB_READY
     if not _DB_READY:
-        from reflex.model import get_engine
-
-        SQLModel.metadata.create_all(get_engine())
+        ensure_schema()
         _DB_READY = True
 
 
