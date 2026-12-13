@@ -28,3 +28,8 @@ jobs:
         run: python -m engine.evals
       - name: Reflex app compiles
         run: reflex compile --dry
+      - name: Migrations build the schema and match the models
+        run: |
+          reflex db migrate
+          reflex db makemigrations --message ci-drift-check
+          test -z "$(git status --porcelain alembic/)" || { echo "Model changed without a migration: run reflex db makemigrations"; git status --porcelain alembic/; exit 1; }
