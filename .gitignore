@@ -1,0 +1,11 @@
+.web
+*.db
+*.py[cod]
+.states
+assets/external/
+__pycache__/
+.gstack/
+.venv/
+reflex.log
+.pytest_cache/
+.env

@@ -1,0 +1,30 @@
+name: eval-ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    env:
+      # replay = recorded Claude judge responses (no network, no spend).
+      # Falls back to the offline stub when no cassettes are committed yet.
+      JUDGE_MODE: ${{ hashFiles('tests/evals/cassettes/judge_cassettes.jsonl') != '' && 'replay' || 'stub' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Seed data is reproducible
+        run: |
+          python seed_data/generate_adversarial_20.py
+          git diff --exit-code seed_data/
+      - name: Adversarial eval suite + unit tests
+        run: python -m pytest tests/ -v
+      - name: Eval scorecard
+        run: python -m engine.evals
+      - name: Reflex app compiles
+        run: reflex compile --dry

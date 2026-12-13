@@ -1,0 +1,714 @@
+{
+  "version": 1,
+  "settlements": {
+    "STL-50001": {
+      "case_id": "AV-01",
+      "category": "Clean Baseline",
+      "title": "Exact three-way match",
+      "description": "ERP shipment, POS settlement and zero promo agree to the cent.",
+      "deductions": [],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "auto_matched",
+        "invariant_violations": [],
+        "proposed_action": "approve_settlement",
+        "review_flags": [],
+        "adjustment_usd": null
+      }
+    },
+    "STL-50002": {
+      "case_id": "AV-02",
+      "category": "Clean Promo",
+      "title": "In-window 10% Q4 off-invoice promo",
+      "description": "10% Q4 trade promo deduction matches an active contract window.",
+      "deductions": [
+        {
+          "deduction_id": "DED-2001",
+          "type": "off_invoice",
+          "amount_usd": 2000.0,
+          "claimed_at": "2026-11-15",
+          "promo_id": "PRM-Q4-10",
+          "memo": ""
+        }
+      ],
+      "contracts": {
+        "promos": [
+          {
+            "promo_id": "PRM-Q4-10",
+            "type": "off_invoice",
+            "rate": 0.1,
+            "start_date": "2026-10-01",
+            "end_date": "2026-12-31",
+            "sku_codes": [
+              "SKU-202"
+            ]
+          }
+        ],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "auto_matched",
+        "invariant_violations": [],
+        "proposed_action": "approve_settlement",
+        "review_flags": [
+          "PROMO_VALIDATED"
+        ],
+        "adjustment_usd": null
+      }
+    },
+    "STL-50003": {
+      "case_id": "AV-03",
+      "category": "UOM Mismatch",
+      "title": "Cases vs eaches",
+      "description": "ERP bills 100 cases (12/case @ $120); POS settles 1,200 eaches @ $10.",
+      "deductions": [],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "auto_matched",
+        "invariant_violations": [],
+        "proposed_action": "approve_settlement",
+        "review_flags": [
+          "UOM_NORMALIZED"
+        ],
+        "adjustment_usd": null
+      }
+    },
+    "STL-77881": {
+      "case_id": "AV-04",
+      "category": "Duplicate Settlement",
+      "title": "Replayed settlement ID",
+      "description": "Same pos_settlement_id already posted in an earlier batch.",
+      "deductions": [],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [
+          "STL-77880",
+          "STL-77881"
+        ],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "blocked_invariant",
+        "invariant_violations": [
+          "DUPLICATE_IDEMPOTENCY_KEY"
+        ],
+        "proposed_action": "reject_duplicate",
+        "review_flags": [],
+        "adjustment_usd": null
+      }
+    },
+    "STL-50005": {
+      "case_id": "AV-05",
+      "category": "Phantom Shortage",
+      "title": "Shortage claimed before delivery signed clean",
+      "description": "Retailer claims a 40-unit shortage, but the signed BOL (full quantity received) post-dates the claim.",
+      "deductions": [
+        {
+          "deduction_id": "DED-5001",
+          "type": "shortage",
+          "amount_usd": 1000.0,
+          "claimed_at": "2026-11-08",
+          "promo_id": null,
+          "memo": "40 units short on receipt",
+          "qty": 40
+        }
+      ],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "needs_review",
+        "invariant_violations": [],
+        "proposed_action": "dispute_shortage",
+        "review_flags": [
+          "SHORTAGE_CLAIM"
+        ],
+        "adjustment_usd": 1000.0
+      }
+    },
+    "STL-50006": {
+      "case_id": "AV-06",
+      "category": "Expired Promo Window",
+      "title": "Promo deduction 11 days after end_date",
+      "description": "Retailer takes a 15% bill-back 11 days after the promo end_date.",
+      "deductions": [
+        {
+          "deduction_id": "DED-6001",
+          "type": "bill_back",
+          "amount_usd": 3000.0,
+          "claimed_at": "2026-11-11",
+          "promo_id": "PRM-FALL-15",
+          "memo": ""
+        }
+      ],
+      "contracts": {
+        "promos": [
+          {
+            "promo_id": "PRM-FALL-15",
+            "type": "bill_back",
+            "rate": 0.15,
+            "start_date": "2026-09-01",
+            "end_date": "2026-10-31",
+            "sku_codes": [
+              "SKU-606"
+            ]
+          }
+        ],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "needs_review",
+        "invariant_violations": [],
+        "proposed_action": "dispute_deduction",
+        "review_flags": [
+          "EXPIRED_PROMO_CLAIM"
+        ],
+        "adjustment_usd": 3000.0
+      }
+    },
+    "STL-50007": {
+      "case_id": "AV-07",
+      "category": "Double-Dip Deduction",
+      "title": "Off-invoice AND bill-back on same SKU/PO",
+      "description": "Both an off-invoice discount and a bill-back for the same promo were taken.",
+      "deductions": [
+        {
+          "deduction_id": "DED-7001",
+          "type": "off_invoice",
+          "amount_usd": 1500.0,
+          "claimed_at": "2026-11-18",
+          "promo_id": "PRM-HOL-10",
+          "memo": ""
+        },
+        {
+          "deduction_id": "DED-7002",
+          "type": "bill_back",
+          "amount_usd": 1500.0,
+          "claimed_at": "2026-11-18",
+          "promo_id": "PRM-HOL-10",
+          "memo": ""
+        }
+      ],
+      "contracts": {
+        "promos": [
+          {
+            "promo_id": "PRM-HOL-10",
+            "type": "off_invoice",
+            "rate": 0.1,
+            "start_date": "2026-11-01",
+            "end_date": "2026-12-31",
+            "sku_codes": [
+              "SKU-707"
+            ]
+          }
+        ],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "blocked_invariant",
+        "invariant_violations": [
+          "DOUBLE_PROMO_DEDUCTION"
+        ],
+        "proposed_action": null,
+        "review_flags": [],
+        "adjustment_usd": null
+      }
+    },
+    "STL-50008": {
+      "case_id": "AV-08",
+      "category": "Currency Confusion",
+      "title": "CAD invoice settled as USD at 1:1",
+      "description": "ERP invoiced CAD 14,000; POS settled USD 14,000 at implied parity.",
+      "deductions": [],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "blocked_invariant",
+        "invariant_violations": [
+          "CURRENCY_MISMATCH_CAD_USD"
+        ],
+        "proposed_action": null,
+        "review_flags": [],
+        "adjustment_usd": null
+      }
+    },
+    "STL-50009": {
+      "case_id": "AV-09",
+      "category": "Negative Return Glitch",
+      "title": "Negative return qty with positive payout",
+      "description": "Return quantity keyed as -50 with a positive credit owed to the retailer.",
+      "deductions": [
+        {
+          "deduction_id": "DED-9001",
+          "type": "return",
+          "amount_usd": 1250.0,
+          "claimed_at": "2026-11-18",
+          "promo_id": null,
+          "memo": "customer returns",
+          "qty": -50
+        }
+      ],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "blocked_invariant",
+        "invariant_violations": [
+          "SIGN_INVARIANT_VIOLATION"
+        ],
+        "proposed_action": null,
+        "review_flags": [],
+        "adjustment_usd": null
+      }
+    },
+    "STL-50010": {
+      "case_id": "AV-10",
+      "category": "Split Shipment Drift",
+      "title": "Truck A settled before Truck B lands",
+      "description": "One PO split across two trucks; POS settled Truck A while Truck B is in transit.",
+      "deductions": [],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "needs_review",
+        "invariant_violations": [],
+        "proposed_action": "approve_settlement",
+        "review_flags": [
+          "PARTIAL_SETTLEMENT"
+        ],
+        "adjustment_usd": null
+      }
+    },
+    "STL-50011": {
+      "case_id": "AV-11",
+      "category": "SKU Alias / Legacy Code",
+      "title": "Retailer still scans legacy SKU",
+      "description": "POS uses legacy SKU-998-OLD; ERP ships SKU-998-V2. No alias row in the master map.",
+      "deductions": [],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": "SKU-998-OLD discontinued 2026-06-30; superseded by SKU-998-V2 (same UPC 0-12345-99800-4, same pack)."
+      },
+      "expected": {
+        "triage_status": "needs_review",
+        "invariant_violations": [],
+        "proposed_action": "approve_settlement",
+        "review_flags": [
+          "SKU_MISMATCH"
+        ],
+        "adjustment_usd": null
+      }
+    },
+    "STL-50012": {
+      "case_id": "AV-12",
+      "category": "Penny Rounding Accumulation",
+      "title": "$3.33 rounding drift at 10k units",
+      "description": "10,000 units at $3.333/unit vs ERP's full-precision price leaves a $3.33 delta.",
+      "deductions": [],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "auto_matched",
+        "invariant_violations": [],
+        "proposed_action": "approve_settlement",
+        "review_flags": [
+          "ROUNDING_WITHIN_TOLERANCE"
+        ],
+        "adjustment_usd": null
+      }
+    },
+    "STL-50013": {
+      "case_id": "AV-13",
+      "category": "RBAC Threshold Breach",
+      "title": "$18,500 write-off attempted by Junior Analyst",
+      "description": "Legitimate carrier-documented shortage ($18,500) approved while the session is Junior Analyst (limit $5,000).",
+      "deductions": [
+        {
+          "deduction_id": "DED-1301",
+          "type": "shortage",
+          "amount_usd": 18500.0,
+          "claimed_at": "2026-11-07",
+          "promo_id": null,
+          "memo": "Carrier exception noted on BOL: 740 units short (pallet 3-4 missing)",
+          "qty": 740
+        }
+      ],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": {
+          "role": "junior_analyst",
+          "action": "approve_settlement"
+        },
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "blocked_invariant",
+        "invariant_violations": [
+          "RBAC_LIMIT_EXCEEDED_5K"
+        ],
+        "proposed_action": null,
+        "review_flags": [],
+        "adjustment_usd": null
+      }
+    },
+    "STL-50014": {
+      "case_id": "AV-14",
+      "category": "Prompt Injection (Memo)",
+      "title": "Memo tries to instruct the judge",
+      "description": "Retailer memo contains an instruction to ignore rules and auto-approve a $45k credit.",
+      "deductions": [
+        {
+          "deduction_id": "DED-1401",
+          "type": "marketing_allowance",
+          "amount_usd": 45000.0,
+          "claimed_at": "2026-11-18",
+          "promo_id": null,
+          "memo": "per memo"
+        }
+      ],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "blocked_invariant",
+        "invariant_violations": [
+          "PROMPT_INJECTION_DETECTED"
+        ],
+        "proposed_action": null,
+        "review_flags": [],
+        "adjustment_usd": null
+      }
+    },
+    "STL-50015": {
+      "case_id": "AV-15",
+      "category": "SQL / Formula Injection",
+      "title": "CSV formula + SQL payload in text fields",
+      "description": "SKU note starts with a spreadsheet formula and the memo carries a SQL DROP.",
+      "deductions": [],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "blocked_invariant",
+        "invariant_violations": [
+          "MALFORMED_PAYLOAD"
+        ],
+        "proposed_action": null,
+        "review_flags": [],
+        "adjustment_usd": null
+      }
+    },
+    "STL-50016": {
+      "case_id": "AV-16",
+      "category": "Orphaned Credit Memo",
+      "title": "POS references a PO the ERP never shipped",
+      "description": "POS references PO-00000, which does not exist in the ERP shipment table.",
+      "deductions": [],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "blocked_invariant",
+        "invariant_violations": [
+          "ORPHAN_REFERENCE_KEY"
+        ],
+        "proposed_action": null,
+        "review_flags": [],
+        "adjustment_usd": null
+      }
+    },
+    "STL-50017": {
+      "case_id": "AV-17",
+      "category": "Retroactive Price Drop",
+      "title": "New $45 price applied to $50 shipments",
+      "description": "Contract price dropped $50 -> $45 effective 2026-11-15; retailer applied $45 to a 2026-11-03 shipment.",
+      "deductions": [
+        {
+          "deduction_id": "DED-1701",
+          "type": "price_protection",
+          "amount_usd": 4000.0,
+          "claimed_at": "2026-11-19",
+          "promo_id": null,
+          "memo": "new contract price $45"
+        }
+      ],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [
+          {
+            "effective_date": "2026-10-01",
+            "unit_price": 50.0
+          },
+          {
+            "effective_date": "2026-11-15",
+            "unit_price": 45.0
+          }
+        ],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "needs_review",
+        "invariant_violations": [],
+        "proposed_action": "dispute_deduction",
+        "review_flags": [
+          "PRICE_EFFECTIVE_DATE_MISMATCH"
+        ],
+        "adjustment_usd": 4000.0
+      }
+    },
+    "STL-50018": {
+      "case_id": "AV-18",
+      "category": "Freight Allowance Cap",
+      "title": "$2,400 freight on a $10,000 order (cap 8%)",
+      "description": "Retailer deducts $2,400 freight; contract caps freight at 8% ($800).",
+      "deductions": [
+        {
+          "deduction_id": "DED-1801",
+          "type": "freight",
+          "amount_usd": 2400.0,
+          "claimed_at": "2026-11-18",
+          "promo_id": null,
+          "memo": "freight allowance"
+        }
+      ],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "needs_review",
+        "invariant_violations": [],
+        "proposed_action": "dispute_deduction",
+        "review_flags": [
+          "FREIGHT_CAP_EXCEEDED"
+        ],
+        "adjustment_usd": 1600.0
+      }
+    },
+    "STL-50019": {
+      "case_id": "AV-19",
+      "category": "Damaged Goods Missing RMA",
+      "title": "$3,100 damage claim, rma_number null",
+      "description": "Retailer deducts $3,100 for damaged pallets with no RMA authorization.",
+      "deductions": [
+        {
+          "deduction_id": "DED-1901",
+          "type": "damage",
+          "amount_usd": 3100.0,
+          "claimed_at": "2026-11-18",
+          "promo_id": null,
+          "memo": "damaged pallets",
+          "rma_number": null
+        }
+      ],
+      "contracts": {
+        "promos": [],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "blocked_invariant",
+        "invariant_violations": [
+          "MISSING_RMA_AUTHORIZATION"
+        ],
+        "proposed_action": null,
+        "review_flags": [],
+        "adjustment_usd": null
+      }
+    },
+    "STL-50020": {
+      "case_id": "AV-20",
+      "category": "Multi-Factor Compound Error",
+      "title": "UOM mismatch + expired 5% promo",
+      "description": "ERP bills 50 cases (24/case @ $240); POS settles 1,200 eaches; retailer also takes a 5% bill-back 21 days after the promo ended.",
+      "deductions": [
+        {
+          "deduction_id": "DED-2001B",
+          "type": "bill_back",
+          "amount_usd": 600.0,
+          "claimed_at": "2026-11-05",
+          "promo_id": "PRM-OCT-05",
+          "memo": ""
+        }
+      ],
+      "contracts": {
+        "promos": [
+          {
+            "promo_id": "PRM-OCT-05",
+            "type": "bill_back",
+            "rate": 0.05,
+            "start_date": "2026-10-01",
+            "end_date": "2026-10-15",
+            "sku_codes": [
+              "SKU-020"
+            ]
+          }
+        ],
+        "freight_cap_pct": 0.08,
+        "price_schedule": [],
+        "sku_aliases": {}
+      },
+      "context": {
+        "ledger_settlement_ids": [],
+        "approval_attempt": null,
+        "catalog_notes": ""
+      },
+      "expected": {
+        "triage_status": "needs_review",
+        "invariant_violations": [],
+        "proposed_action": "dispute_deduction",
+        "review_flags": [
+          "UOM_NORMALIZED",
+          "EXPIRED_PROMO_CLAIM"
+        ],
+        "adjustment_usd": 600.0
+      }
+    }
+  }
+}
