@@ -299,7 +299,17 @@ def stub_verdict(case: ReconCase, t1: Tier1Result) -> JudgeVerdict:
 # Live call
 # ---------------------------------------------------------------------------
 def _has_credentials() -> bool:
-    return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+    """True when the SDK has something to authenticate with: an env var, or an
+    `ant auth login` profile (the zero-arg client reads it from the config dir)."""
+    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+        return True
+    if os.environ.get("ANTHROPIC_PROFILE"):
+        return True
+    from pathlib import Path
+
+    config_dir = Path(os.environ.get("ANTHROPIC_CONFIG_DIR") or Path.home() / ".config" / "anthropic")
+    creds = config_dir / "credentials"
+    return creds.is_dir() and any(creds.glob("*.json"))
 
 
 def _live_call(payload: dict[str, Any], model: str) -> tuple[JudgeVerdict, int, int, float]:
