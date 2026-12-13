@@ -10,16 +10,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 from datetime import timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
 import sqlalchemy as sa
-from sqlmodel import Session, select
+from sqlmodel import Session, col, func, select
 
 from engine.invariants import rbac_violation, sanitize_text
 from engine.llm_judge import LLMJudge
-from engine.pipeline import GOLDEN_PATH, reconcile
+from engine.pipeline import GOLDEN_PATH, prefetch_judgements, reconcile
 from engine.schemas import PROPOSED_ACTIONS, ROLE_LIMITS_USD, Outcome, ReconCase
 
 from .models import AuditChainHead, AuditLog, ReconciliationBatch, VarianceRecord, utcnow
@@ -346,11 +347,53 @@ def ingest_cases(session: Session, name: str, cases: Iterable[dict[str, Any] | R
                          judge_mode=judge.describe(), total=len(cases))
     known = erp_po_index(cases)
     seen = posted_settlement_ids(session)
+    judge = prefetch_judgements(cases, judge, known_erp_pos=known, seen_settlement_ids=seen)
     for c in cases:
         ingest_case(session, batch, c, judge, known_erp_pos=known, seen_ids=seen)
     finalize_batch(session, batch)
     session.commit()
     return batch
+
+
+# ---------------------------------------------------------------------------
+# Queue reads (aggregates in SQL, rows one page at a time)
+# ---------------------------------------------------------------------------
+RESOLVED_STATUSES = ("auto_matched", "approved", "overridden", "rejected")
+UNRESOLVED_STATUSES = ("needs_review", "blocked_invariant")
+
+
+@dataclass
+class QueueSummary:
+    by_status: dict[str, int]
+    reconciled_usd: float
+    unresolved_usd: float
+    tier1_blocked: int
+
+
+def queue_summary(session: Session) -> QueueSummary:
+    live = col(VarianceRecord.archived) == False  # noqa: E712
+    status = col(VarianceRecord.triage_status)
+
+    def total(column, statuses) -> float:  # noqa: ANN001
+        return float(session.exec(select(func.coalesce(func.sum(column), 0.0))
+                                  .where(live, status.in_(statuses))).one())
+
+    return QueueSummary(
+        by_status=dict(session.exec(select(status, func.count()).where(live)
+                                    .group_by(status)).all()),
+        reconciled_usd=total(VarianceRecord.erp_total_usd, RESOLVED_STATUSES),
+        unresolved_usd=total(VarianceRecord.exposure_usd, UNRESOLVED_STATUSES),
+        tier1_blocked=session.exec(select(func.count()).where(
+            live, col(VarianceRecord.tier1_status) == "blocked_invariant")).one(),
+    )
+
+
+def queue_page(session: Session, statuses: Optional[Iterable[str]], *, offset: int,
+               limit: int) -> list[VarianceRecord]:
+    q = select(VarianceRecord).where(col(VarianceRecord.archived) == False)  # noqa: E712
+    if statuses is not None:
+        q = q.where(col(VarianceRecord.triage_status).in_(tuple(statuses)))
+    return list(session.exec(q.order_by(VarianceRecord.id).offset(offset).limit(limit)).all())
 
 
 # ---------------------------------------------------------------------------

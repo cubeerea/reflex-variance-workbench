@@ -173,7 +173,9 @@ def toolbar() -> rx.Component:
         ),
         rx.cond(
             S.processing,
-            rx.hstack(rx.progress(value=S.progress_pct, width="100%", size="1"),
+            rx.hstack(rx.text(S.progress_phase, size="1", color_scheme="gray",
+                              white_space="nowrap"),
+                      rx.progress(value=S.progress_pct, width="100%", size="1"),
                       rx.text(S.progress.to_string() + "/" + S.progress_total.to_string(),
                               size="1", font_family=MONO, color_scheme="gray"),
                       width="100%", align="center"),
@@ -230,6 +232,24 @@ def queue_row(r: RowView) -> rx.Component:
     )
 
 
+def pager(label, page, page_count, on_prev, on_next) -> rx.Component:  # noqa: ANN001
+    return rx.cond(
+        page_count > 1,
+        rx.hstack(
+            rx.text(label, size="1", color_scheme="gray", font_family=MONO),
+            rx.icon_button(rx.icon("chevron-left", size=14), on_click=on_prev,
+                           disabled=page <= 0, variant="soft", color_scheme="gray", size="1",
+                           aria_label="Previous page"),
+            rx.text((page + 1).to_string() + " / " + page_count.to_string(), size="1",
+                    font_family=MONO),
+            rx.icon_button(rx.icon("chevron-right", size=14), on_click=on_next,
+                           disabled=page >= page_count - 1, variant="soft", color_scheme="gray",
+                           size="1", aria_label="Next page"),
+            justify="end", align="center", spacing="2", width="100%",
+        ),
+    )
+
+
 def queue_table() -> rx.Component:
     return rx.cond(
         S.rows.length() > 0,
@@ -243,6 +263,8 @@ def queue_table() -> rx.Component:
                 rx.table.body(rx.foreach(S.rows, queue_row)),
                 size="1", variant="ghost", width="100%",
             ),
+            rx.box(pager(S.page_label, S.page, S.page_count, S.prev_page, S.next_page),
+                   padding="6px 8px"),
             width="100%", overflow_x="auto",
             border=f"1px solid {rx.color('gray', 4)}", border_radius="8px",
         ),
@@ -556,6 +578,8 @@ def audit_tab() -> rx.Component:
                 rx.table.body(rx.foreach(S.audit_rows, audit_row)),
                 size="1", variant="ghost", width="100%",
             ),
+            rx.box(pager(S.audit_page_label, S.audit_page, S.audit_page_count,
+                         S.prev_audit_page, S.next_audit_page), padding="6px 8px"),
             width="100%", overflow_x="auto",
             border=f"1px solid {rx.color('gray', 4)}", border_radius="8px",
         ),

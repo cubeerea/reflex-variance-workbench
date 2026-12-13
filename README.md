@@ -44,6 +44,8 @@ After that, CI runs in **replay** mode: real model output, no network, no spend,
 result every run. `JUDGE_MODE=live|replay|stub|auto` overrides the mode (default `auto`).
 Refusal fallback (`fallbacks="default"`) is on; set `JUDGE_FALLBACKS=0` to turn it off.
 `JUDGE_EFFORT` defaults to `medium`.
+Judge calls in a batch run concurrently (`JUDGE_CONCURRENCY`, default 8). Tier 1 still runs
+in row order, and rows are saved and audited in row order, so concurrency changes speed only.
 
 ## The app
 

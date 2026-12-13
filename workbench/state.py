@@ -16,11 +16,12 @@ import json
 from typing import Any, Optional
 
 import reflex as rx
-from sqlmodel import SQLModel, select
+from sqlmodel import SQLModel, col, func, select
 
 from engine.evals import run_suite
 from engine.feeds import ERP_FILE, POS_FILE, PROMO_FILE, cases_from_feeds, load_feed_dir
 from engine.llm_judge import LLMJudge
+from engine.pipeline import PrefetchedJudge, judge_concurrency, plan_judge_calls
 from engine.schemas import PROPOSED_ACTIONS, ROLE_LABELS, ROLE_LIMITS_USD
 
 from . import services as svc
@@ -124,6 +125,9 @@ class Metric:
     hint: str = ""
 
 
+PAGE_SIZE = 50
+AUDIT_PAGE_SIZE = 100
+
 FLAG_TO_STATUS = {
     "all": None,
     "blocked_invariant": ("blocked_invariant",),
@@ -157,6 +161,9 @@ class WorkbenchState(rx.State):
     # queue -----------------------------------------------------------------
     rows: list[RowView] = []
     status_filter: str = "all"
+    page: int = 0
+    page_count: int = 1
+    page_label: str = ""
     counts: dict[str, int] = {}
     kpi_reconciled: str = "$0.00"
     kpi_unresolved: str = "$0.00"
@@ -168,6 +175,7 @@ class WorkbenchState(rx.State):
     processing: bool = False
     progress: int = 0
     progress_total: int = 0
+    progress_phase: str = ""
 
     # drawer ----------------------------------------------------------------
     drawer_open: bool = False
@@ -196,6 +204,9 @@ class WorkbenchState(rx.State):
 
     # audit -----------------------------------------------------------------
     audit_rows: list[AuditView] = []
+    audit_page: int = 0
+    audit_page_count: int = 1
+    audit_page_label: str = ""
     chain_ok: bool = True
     chain_msg: str = ""
 
@@ -227,27 +238,29 @@ class WorkbenchState(rx.State):
 
     # -------------------------------------------------------------- loaders
     def _load_rows(self) -> None:
+        """Counts and KPIs are SQL aggregates; only the visible page of rows is
+        loaded, so the queue stays fast however many rows the batches hold."""
+        wanted = FLAG_TO_STATUS.get(self.status_filter)
         with rx.session() as s:
-            recs = s.exec(select(VarianceRecord).where(VarianceRecord.archived == False)  # noqa: E712
-                          .order_by(VarianceRecord.id)).all()
+            summary = svc.queue_summary(s)
+            counts = {k: (sum(summary.by_status.values()) if sts is None
+                          else sum(summary.by_status.get(x, 0) for x in sts))
+                      for k, sts in FLAG_TO_STATUS.items()}
+            shown = counts.get(self.status_filter, counts["all"])
+            self.page_count = max(1, -(-shown // PAGE_SIZE))
+            self.page = min(max(self.page, 0), self.page_count - 1)
+            recs = svc.queue_page(s, wanted, offset=self.page * PAGE_SIZE, limit=PAGE_SIZE)
             batch = s.exec(select(ReconciliationBatch).where(
                 ReconciliationBatch.archived == False)  # noqa: E712
                 .order_by(ReconciliationBatch.id.desc()).limit(1)).first()
-        counts = {k: 0 for k in FLAG_TO_STATUS}
-        for r in recs:
-            counts["all"] += 1
-            for k, sts in FLAG_TO_STATUS.items():
-                if sts and r.triage_status in sts:
-                    counts[k] += 1
         self.counts = counts
-        wanted = FLAG_TO_STATUS.get(self.status_filter)
-        self.rows = [_row_view(r) for r in recs if wanted is None or r.triage_status in wanted]
-        resolved = ("auto_matched", "approved", "overridden", "rejected")
-        self.kpi_reconciled = usd(sum(r.erp_total_usd for r in recs if r.triage_status in resolved))
-        self.kpi_unresolved = usd(sum(r.exposure_usd for r in recs
-                                      if r.triage_status in ("needs_review", "blocked_invariant")))
-        self.kpi_block_rate = pct(sum(r.tier1_status == "blocked_invariant" for r in recs)
-                                  / len(recs)) if recs else "—"
+        self.rows = [_row_view(r) for r in recs]
+        first = self.page * PAGE_SIZE
+        self.page_label = (f"{first + 1}–{first + len(recs)} of {shown}" if recs else "")
+        total = counts["all"]
+        self.kpi_reconciled = usd(summary.reconciled_usd)
+        self.kpi_unresolved = usd(summary.unresolved_usd)
+        self.kpi_block_rate = pct(summary.tier1_blocked / total) if total else "—"
         if batch:
             self.batch_label = (f"{batch.batch_name} · {batch.total_records} rows · "
                                 f"{batch.llm_calls} LLM calls · ${batch.llm_cost_usd:.4f}"
@@ -257,9 +270,18 @@ class WorkbenchState(rx.State):
 
     def _load_audit(self) -> None:
         with rx.session() as s:
-            logs = s.exec(select(AuditLog).order_by(AuditLog.id.desc()).limit(500)).all()
             ok, n, bad = svc.verify_audit_chain(s)
-            case_ids = dict(s.exec(select(VarianceRecord.id, VarianceRecord.case_id)).all())
+            total = s.exec(select(func.count()).select_from(AuditLog)).one()
+            self.audit_page_count = max(1, -(-total // AUDIT_PAGE_SIZE))
+            self.audit_page = min(max(self.audit_page, 0), self.audit_page_count - 1)
+            logs = s.exec(select(AuditLog).order_by(col(AuditLog.id).desc())
+                          .offset(self.audit_page * AUDIT_PAGE_SIZE).limit(AUDIT_PAGE_SIZE)).all()
+            rec_ids = {e.variance_record_id for e in logs if e.variance_record_id}
+            case_ids = dict(s.exec(select(VarianceRecord.id, VarianceRecord.case_id)
+                                   .where(col(VarianceRecord.id).in_(rec_ids))).all()
+                            ) if rec_ids else {}
+        first = self.audit_page * AUDIT_PAGE_SIZE
+        self.audit_page_label = f"{first + 1}–{first + len(logs)} of {total}" if logs else ""
         self.chain_ok = ok
         self.chain_msg = (f"Hash chain verified across {n} entries." if ok
                           else f"Hash chain BROKEN at entry #{bad}. The log was altered outside the app.")
@@ -330,7 +352,28 @@ class WorkbenchState(rx.State):
     def set_status_filter(self, value: str | list[str]):
         value = value[0] if isinstance(value, list) else value
         self.status_filter = value
+        self.page = 0
         self._load_rows()
+
+    @rx.event
+    def prev_page(self):
+        self.page -= 1
+        self._load_rows()
+
+    @rx.event
+    def next_page(self):
+        self.page += 1
+        self._load_rows()
+
+    @rx.event
+    def prev_audit_page(self):
+        self.audit_page -= 1
+        self._load_audit()
+
+    @rx.event
+    def next_audit_page(self):
+        self.audit_page += 1
+        self._load_audit()
 
     @rx.event
     def set_drawer_open(self, value: bool):
@@ -462,6 +505,7 @@ class WorkbenchState(rx.State):
             self.processing = True
             self.progress = 0
             self.progress_total = len(cases)
+            self.progress_phase = "Tier 1"
             role = self.role
             self.judge_label = judge.describe()
 
@@ -478,6 +522,32 @@ class WorkbenchState(rx.State):
         try:
             batch_id, seen = await asyncio.to_thread(start)
             known = svc.erp_po_index(cases)
+
+            # Judge every needs_review row concurrently, then save rows in order.
+            todo = await asyncio.to_thread(plan_judge_calls, cases, model=judge.model,
+                                           known_erp_pos=known, seen_settlement_ids=seen)
+            async with self:
+                self.progress_phase = "Judging"
+                self.progress = 0
+                self.progress_total = len(todo)
+            gate = asyncio.Semaphore(judge_concurrency())
+
+            async def judge_one(key, case, t1):
+                async with gate:
+                    return key, await asyncio.to_thread(judge.judge, case, t1)
+
+            results = {}
+            for i, fut in enumerate(asyncio.as_completed(
+                    [judge_one(k, c, t1) for k, (c, t1) in todo.items()]), start=1):
+                key, res = await fut
+                results[key] = res
+                async with self:
+                    self.progress = i
+            judge = PrefetchedJudge(judge, results)
+            async with self:
+                self.progress_phase = "Saving"
+                self.progress = 0
+                self.progress_total = len(cases)
 
             def one(raw):
                 with rx.session() as s:
