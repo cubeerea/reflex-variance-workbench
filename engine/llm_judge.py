@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -312,10 +313,24 @@ def _has_credentials() -> bool:
     return creds.is_dir() and any(creds.glob("*.json"))
 
 
-def _live_call(payload: dict[str, Any], model: str) -> tuple[JudgeVerdict, int, int, float]:
-    import anthropic  # imported lazily: CI in replay mode never needs network
+_client = None
+_client_lock = threading.Lock()
 
-    client = anthropic.Anthropic()
+
+def _get_client():  # noqa: ANN202
+    """One client per process: it is thread-safe and pools connections, so the
+    concurrent judge calls of a batch share it. Retries back off on 429/529."""
+    global _client
+    with _client_lock:
+        if _client is None:
+            import anthropic  # imported lazily: CI in replay mode never needs network
+
+            _client = anthropic.Anthropic(max_retries=4)
+        return _client
+
+
+def _live_call(payload: dict[str, Any], model: str) -> tuple[JudgeVerdict, int, int, float]:
+    client = _get_client()
     kwargs: dict[str, Any] = dict(
         model=model,
         max_tokens=16000,
