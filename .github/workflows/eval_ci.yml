@@ -8,9 +8,9 @@ jobs:
   evals:
     runs-on: ubuntu-latest
     env:
-      # replay = recorded Claude judge responses (no network, no spend).
-      # Falls back to the offline stub when no cassettes are committed yet.
-      JUDGE_MODE: ${{ hashFiles('tests/evals/cassettes/judge_cassettes.jsonl') != '' && 'replay' || 'stub' }}
+      # replay = recorded Claude Opus 5.5 judge responses from
+      # tests/evals/cassettes/ (no network, no API key, no spend).
+      JUDGE_MODE: replay
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
