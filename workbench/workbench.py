@@ -14,6 +14,7 @@ MONO = "'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, monospace"
 
 STATUS_COLOR = {
     "auto_matched": "green",
+    "auto_resolved": "green",
     "needs_review": "amber",
     "blocked_invariant": "red",
     "approved": "teal",
@@ -145,7 +146,7 @@ def kpi(label: str, value, hint, icon: str) -> rx.Component:
 
 def kpi_strip() -> rx.Component:
     return rx.grid(
-        kpi("Total reconciled", S.kpi_reconciled, "auto-matched + human-resolved ERP value",
+        kpi("Total reconciled", S.kpi_reconciled, "auto-resolved + human-resolved ERP value",
             "circle-check"),
         kpi("Unresolved exposure", S.kpi_unresolved, "open review + blocked rows",
             "triangle-alert"),
@@ -172,7 +173,6 @@ def toolbar() -> rx.Component:
                 filter_item("All", "all"),
                 filter_item("Blocked", "blocked_invariant"),
                 filter_item("Needs review", "needs_review"),
-                filter_item("Auto-matched", "auto_matched"),
                 filter_item("Resolved", "resolved"),
                 value=S.status_filter, on_change=S.set_status_filter, size="1",
             ),
@@ -389,15 +389,26 @@ def action_controls() -> rx.Component:
         rx.cond(
             S.sel_is_open,
             rx.vstack(
-                rx.hstack(
-                    rx.button(rx.icon("check", size=14), "Approve proposal",
-                              on_click=S.approve_selected, color_scheme="green", size="2"),
-                    rx.text("as " + S.role_label + " · " + S.role_limit + " · exposure "
-                            + S.sel.exposure, size="1", color_scheme="gray"),
-                    align="center", spacing="3",
+                rx.cond(
+                    S.sel_is_auto,
+                    rx.callout(
+                        rx.text("Resolved automatically → ", S.sel.action,
+                                ". No action needed; override below only to reverse it."),
+                        icon="zap", color_scheme="green", size="1", width="100%",
+                    ),
+                ),
+                rx.cond(
+                    S.sel_can_approve,
+                    rx.hstack(
+                        rx.button(rx.icon("check", size=14), "Approve proposal",
+                                  on_click=S.approve_selected, color_scheme="green", size="2"),
+                        rx.text("as " + S.role_label + " · " + S.role_limit + " · exposure "
+                                + S.sel.exposure, size="1", color_scheme="gray"),
+                        align="center", spacing="3",
+                    ),
                 ),
                 rx.hstack(
-                    rx.select(S.action_options, value=S.override_action,
+                    rx.select(S.sel_actions, value=S.override_action,
                               on_change=S.set_override_action, size="2"),
                     rx.button(rx.icon("pencil", size=14), "Override & reclassify",
                               on_click=S.override_selected, variant="soft", color_scheme="violet",
