@@ -1,4 +1,4 @@
-"""Reflex Variance Workbench: UI.
+"""Retail Settlement Reconciliation: UI.
 
 Three tabs: the HITL reconciliation queue, the adversarial eval harness, and the
 immutable audit trail. Dense, dark, keyboard-friendly, Radix primitives only.
@@ -55,36 +55,73 @@ def section_label(text: str) -> rx.Component:
 # ---------------------------------------------------------------------------
 # Header
 # ---------------------------------------------------------------------------
-def header() -> rx.Component:
-    return rx.hstack(
+PRODUCT_NAME = "Retail Settlement Reconciliation"
+CONTROL_H = "var(--space-6)"  # 32px: the height of a size-2 segmented control
+
+
+def tab_trigger(label: str, value: str, icon: str) -> rx.Component:
+    return rx.tabs.trigger(rx.hstack(rx.icon(icon, size=14), rx.text(label), spacing="2",
+                                     align="center", white_space="nowrap"),
+                           value=value, height="100%")
+
+
+def judge_pill() -> rx.Component:
+    """Judge mode as a status pill: a coloured dot says at a glance whether rows
+    are judged live (green), from recordings (blue) or by the offline stub (amber)."""
+    dot = rx.cond(S.judge_label.contains("live"), rx.color("green", 9),
+                  rx.cond(S.judge_label.contains("replay"), rx.color("blue", 9),
+                          rx.color("amber", 9)))
+    return rx.tooltip(
         rx.hstack(
-            rx.box(rx.icon("git-compare-arrows", size=16), padding="6px", border_radius="6px",
-                   background=rx.color("accent", 3), color=rx.color("accent", 11)),
-            rx.vstack(
-                rx.text("Variance Workbench", weight="bold", size="3"),
-                rx.text("ERP × POS × Promo reconciliation · two-tier verification",
-                        size="1", color_scheme="gray"),
-                spacing="0",
-            ),
-            align="center", spacing="3",
+            rx.box(width="7px", height="7px", border_radius="50%", background=dot,
+                   flex_shrink="0"),
+            rx.text("Judge", size="1", color_scheme="gray"),
+            rx.text(S.judge_label, size="1", font_family=MONO, white_space="nowrap"),
+            align="center", spacing="2", height=CONTROL_H, padding_x="10px",
+            border=f"1px solid {rx.color('gray', 5)}", border_radius="var(--radius-2)",
+            background=rx.color("gray", 2),
         ),
-        rx.spacer(),
+        content="Tier 2 LLM judge. live = Claude API, replay = recorded responses, "
+                "stub = offline baseline (no API key).",
+    )
+
+
+def role_switch() -> rx.Component:
+    return rx.hstack(
+        rx.text(S.role_limit, size="1", color_scheme="gray", white_space="nowrap",
+                style={"@media (max-width: 1360px)": {"display": "none"}}),
         rx.tooltip(
-            rx.badge(rx.icon("cpu", size=12), "Judge: ", S.judge_label, variant="surface",
-                     color_scheme="gray", size="1", font_family=MONO),
-            content="Tier 2 LLM judge mode. live = Claude API, replay = recorded responses, "
-                    "stub = offline baseline (no API key).",
-        ),
-        rx.vstack(
             rx.segmented_control.root(
                 rx.segmented_control.item("Junior Analyst", value="junior_analyst"),
                 rx.segmented_control.item("Finance Manager", value="finance_manager"),
-                value=S.role, on_change=S.set_role, size="1",
+                value=S.role, on_change=S.set_role, size="2",
             ),
-            rx.text(S.role_limit, size="1", color_scheme="gray", align="right", width="100%"),
-            spacing="1", align="end",
+            content="Acting role. " + S.role_limit + ".",
         ),
-        width="100%", align="center", padding_x="20px", padding_y="12px",
+        align="center", spacing="3",
+    )
+
+
+def header() -> rx.Component:
+    return rx.hstack(
+        rx.hstack(
+            rx.center(rx.icon("git-compare-arrows", size=16), width="28px", height="28px",
+                      border_radius="var(--radius-2)", background=rx.color("accent", 9),
+                      color="white", flex_shrink="0"),
+            rx.text(PRODUCT_NAME, weight="bold", size="3", white_space="nowrap"),
+            align="center", spacing="3", flex_shrink="0",
+        ),
+        rx.tabs.list(
+            tab_trigger("Workbench", "workbench", "layout-list"),
+            tab_trigger("Evals", "evals", "flask-conical"),
+            tab_trigger("Audit trail", "audit", "scroll-text"),
+            size="2", height="100%", flex_shrink="0", margin_left="12px",
+            style={"box_shadow": "none"},
+        ),
+        rx.spacer(),
+        rx.hstack(judge_pill(), rx.separator(orientation="vertical", size="1"), role_switch(),
+                  align="center", spacing="3", flex_shrink="0"),
+        width="100%", align="center", padding_x="20px", height="56px",
         border_bottom=f"1px solid {rx.color('gray', 4)}",
         background=rx.color("gray", 1), position="sticky", top="0", z_index="10",
     )
@@ -216,7 +253,7 @@ def queue_row(r: RowView) -> rx.Component:
             rx.foreach(r.flags, flag_badge),
             wrap="wrap", gap="4px", max_width="300px")),
         rx.table.cell(rx.hstack(
-            rx.text(r.action, size="1"),
+            rx.text(r.action, size="1", white_space="nowrap"),
             rx.cond(r.confidence != "",
                     rx.badge(r.confidence, variant="soft", color_scheme="gray", size="1",
                              font_family=MONO)),
@@ -490,20 +527,47 @@ def eval_tab() -> rx.Component:
     return rx.vstack(
         rx.hstack(
             rx.vstack(
-                rx.text("Adversarial eval harness", weight="bold", size="4"),
+                rx.text("Adversarial evals", weight="bold", size="4"),
                 rx.text("20 adversarial cases, plus every human-corrected case exported to "
                         "tests/evals/golden_dataset.jsonl, run against the live engine. "
                         "CI runs the same suite with pytest.", size="2", color_scheme="gray"),
                 spacing="1",
             ),
             rx.spacer(),
-            rx.button(rx.cond(S.eval_running, rx.spinner(size="1"), rx.icon("play", size=14)),
-                      "Run eval suite", on_click=S.run_evals, disabled=S.eval_running),
+            rx.cond(S.eval_rows.length() > 0,
+                    rx.button(rx.cond(S.eval_running, rx.spinner(size="1"),
+                                      rx.icon("play", size=14)),
+                              "Run eval suite", on_click=S.run_evals, disabled=S.eval_running)),
             width="100%", align="center",
         ),
         rx.cond(S.eval_summary != "",
                 rx.callout(S.eval_summary, icon="flask-conical", size="1", width="100%",
                            color_scheme=rx.cond(S.eval_summary.contains("stub"), "amber", "violet"))),
+        rx.cond(S.eval_rows.length() > 0, eval_results(), eval_empty()),
+        spacing="3", width="100%",
+    )
+
+
+def eval_empty() -> rx.Component:
+    return rx.center(
+        rx.vstack(
+            rx.icon("flask-conical", size=28, color=rx.color("gray", 8)),
+            rx.text("No eval run yet", weight="medium"),
+            rx.text("Run the suite to score Tier 1 gates and the Tier 2 judge against the "
+                    "golden dataset: precision, recall, cost and latency per case.",
+                    size="2", color_scheme="gray", text_align="center", max_width="460px"),
+            rx.button(rx.cond(S.eval_running, rx.spinner(size="1"), rx.icon("play", size=14)),
+                      "Run eval suite", on_click=S.run_evals, disabled=S.eval_running,
+                      margin_top="8px"),
+            align="center", spacing="2",
+        ),
+        padding="56px", width="100%",
+        border=f"1px dashed {rx.color('gray', 5)}", border_radius="8px",
+    )
+
+
+def eval_results() -> rx.Component:
+    return rx.vstack(
         section_label("Verification quality"),
         rx.grid(rx.foreach(S.eval_metrics, metric_card), columns="4", spacing="3", width="100%"),
         section_label("Cost & latency"),
@@ -590,30 +654,18 @@ def audit_tab() -> rx.Component:
 # ---------------------------------------------------------------------------
 # Page
 # ---------------------------------------------------------------------------
-def tab_trigger(label: str, value: str, icon: str) -> rx.Component:
-    return rx.tabs.trigger(rx.hstack(rx.icon(icon, size=14), rx.text(label), spacing="2",
-                                     align="center"), value=value)
-
-
 def index() -> rx.Component:
-    return rx.box(
+    # The tabs root wraps the whole page so the tab list can live in the header bar.
+    return rx.tabs.root(
         header(),
         rx.box(
-            rx.tabs.root(
-                rx.tabs.list(
-                    tab_trigger("Reconciliation workbench", "workbench", "layout-list"),
-                    tab_trigger("Eval harness", "evals", "flask-conical"),
-                    tab_trigger("Audit trail", "audit", "scroll-text"),
-                    size="1",
-                ),
-                rx.tabs.content(workbench_tab(), value="workbench", padding_top="16px"),
-                rx.tabs.content(eval_tab(), value="evals", padding_top="16px"),
-                rx.tabs.content(audit_tab(), value="audit", padding_top="16px"),
-                default_value="workbench", width="100%",
-            ),
-            padding="16px 20px 48px", max_width="1600px", margin="0 auto",
+            rx.tabs.content(workbench_tab(), value="workbench"),
+            rx.tabs.content(eval_tab(), value="evals"),
+            rx.tabs.content(audit_tab(), value="audit"),
+            padding="20px 20px 48px", max_width="1600px", margin="0 auto",
         ),
-        min_height="100vh", background=rx.color("gray", 1),
+        default_value="workbench", width="100%", min_height="100vh",
+        background=rx.color("gray", 1),
     )
 
 
@@ -622,4 +674,4 @@ app = rx.App(
     stylesheets=["https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700"
                  "&family=JetBrains+Mono:wght@400;600&display=swap"],
 )
-app.add_page(index, title="Variance Workbench · Reflex", on_load=S.on_load)
+app.add_page(index, title=PRODUCT_NAME, on_load=S.on_load)
