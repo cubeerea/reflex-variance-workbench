@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from datetime import timezone
 from pathlib import Path
@@ -25,7 +26,12 @@ from engine.schemas import PROPOSED_ACTIONS, ROLE_LIMITS_USD, Outcome, ReconCase
 
 from .models import AuditChainHead, AuditLog, ReconciliationBatch, VarianceRecord, utcnow
 
-OPEN_STATUSES = ("needs_review", "blocked_invariant", "auto_matched")
+# Rows a human still has to decide. Auto-resolved rows are final but a human may
+# still reverse one with an override (that is how a judge mistake becomes an
+# eval case).
+OPEN_STATUSES = ("needs_review", "blocked_invariant")
+AUTO_STATUSES = ("auto_matched", "auto_resolved")
+OVERRIDABLE_STATUSES = OPEN_STATUSES + AUTO_STATUSES
 MIN_REASON_LEN = 10
 
 # Actions that release money to the retailer.
@@ -34,6 +40,63 @@ PAYING_ACTIONS = frozenset({"approve_settlement", "apply_promo_credit"})
 # a duplicate is a double payment, a currency mismatch has no FX rate on file,
 # and a row that failed processing was never actually checked.
 NO_PAYOUT_VIOLATIONS = ("DUPLICATE_IDEMPOTENCY_KEY", "CURRENCY_MISMATCH_", "PROCESSING_ERROR")
+
+# Straight-through processing for rows the LLM judged. A judged row skips human
+# review only when every guardrail holds; anything else stays in the queue.
+AUTO_RESOLVE_MIN_CONFIDENCE = float(os.environ.get("AUTO_RESOLVE_MIN_CONFIDENCE", "0.90"))
+AUTO_RESOLVE_MAX_PAYOUT_USD = float(os.environ.get("AUTO_RESOLVE_MAX_PAYOUT_USD", "500"))
+JUDGE_DOUBT_FLAGS = ("JUDGE_ERROR", "UNVERIFIED_CITATION", "LOW_CONFIDENCE_JUDGE")
+
+
+def auto_resolve_refusal(out: Outcome) -> Optional[str]:
+    """None when a judged row may be resolved without a human, else the reason
+    it stays in review. Stub verdicts never qualify: only a real model call."""
+    jr = out.judge
+    if out.triage_status != "needs_review" or out.action_source != "tier2":
+        return "not a judged row"
+    if jr is None or jr.verdict is None or jr.mode not in ("live", "replay"):
+        return "no model verdict"
+    if not jr.citations_verified:
+        return "citations not verified"
+    doubts = [f for f in out.review_flags if f in JUDGE_DOUBT_FLAGS]
+    if doubts:
+        return ", ".join(doubts)
+    if out.confidence is None or out.confidence < AUTO_RESOLVE_MIN_CONFIDENCE:
+        return f"confidence below {AUTO_RESOLVE_MIN_CONFIDENCE:.2f}"
+    if out.proposed_action in PAYING_ACTIONS \
+            and out.tier1.exposure_usd > AUTO_RESOLVE_MAX_PAYOUT_USD:
+        return f"pays out more than ${AUTO_RESOLVE_MAX_PAYOUT_USD:,.0f}"
+    return None
+
+
+def allowed_override_actions(rec: VarianceRecord) -> list[str]:
+    """Actions a human may reclassify this row to (RBAC limits are checked on submit)."""
+    hard = any(v.startswith(NO_PAYOUT_VIOLATIONS)
+               for v in json.loads(rec.invariant_violations or "[]"))
+    return [a for a in PROPOSED_ACTIONS if not (hard and a in PAYING_ACTIONS)]
+
+
+def default_override_action(rec: VarianceRecord) -> str:
+    """The most likely correction: never the action already chosen, never a payout
+    the row can't take."""
+    allowed = allowed_override_actions(rec)
+    current = rec.resolved_action or rec.ai_proposed_action
+    violations = json.loads(rec.invariant_violations or "[]")
+    prefer = ["reject_duplicate"] if "DUPLICATE_IDEMPOTENCY_KEY" in violations else []
+    prefer += ["dispute_deduction", "dispute_shortage", "reject_duplicate", "approve_settlement"]
+    for a in prefer:
+        if a in allowed and a != current:
+            return a
+    return allowed[0]
+
+
+def can_approve(rec: VarianceRecord) -> bool:
+    """Whether 'Approve proposal' can succeed for some human role."""
+    if rec.triage_status not in OPEN_STATUSES or not rec.ai_proposed_action:
+        return False
+    if rec.triage_status == "blocked_invariant":
+        return _only_rbac_block(rec) or rec.ai_proposed_action not in PAYING_ACTIONS
+    return True
 
 
 class ActionDenied(Exception):
@@ -232,6 +295,10 @@ def ingest_case(session: Session, batch: ReconciliationBatch, raw: dict[str, Any
         rec = record_from_outcome(batch.id, case, out, _sanitized_payload(case, out, seen_ids))
     except Exception as e:  # noqa: BLE001
         return quarantine_row(session, batch, case, e, seen_ids=seen_ids)
+    if out.triage_status == "needs_review" and auto_resolve_refusal(out) is None:
+        rec.triage_status = "auto_resolved"
+    if rec.triage_status in AUTO_STATUSES:  # final without a human click
+        rec.resolved_action, rec.resolved_by_role = out.proposed_action, "system_ai"
     session.add(rec)
     session.flush()
     seen_ids.add(case.pos.pos_settlement_id)
@@ -261,6 +328,14 @@ def ingest_case(session: Session, batch: ReconciliationBatch, raw: dict[str, Any
                             "judge_mode": jr.mode if jr else None,
                             "citations_verified": jr.citations_verified if jr else None,
                             "flags": out.review_flags})
+        if rec.triage_status == "auto_resolved":
+            write_audit(session, actor_role="system_ai", action="AUTO_RESOLVED",
+                        variance_record_id=rec.id, batch_id=batch.id,
+                        previous_state="needs_review", new_state="auto_resolved",
+                        detail={"action": rec.resolved_action, "confidence": out.confidence,
+                                "exposure_usd": rec.exposure_usd,
+                                "policy": {"min_confidence": AUTO_RESOLVE_MIN_CONFIDENCE,
+                                           "max_payout_usd": AUTO_RESOLVE_MAX_PAYOUT_USD}})
     return rec
 
 
@@ -310,7 +385,7 @@ def finalize_batch(session: Session, batch: ReconciliationBatch) -> Reconciliati
     batch.total_records = len(recs)
     batch.flagged_count = sum(r.triage_status == "needs_review" for r in recs)
     batch.blocked_count = sum(r.triage_status == "blocked_invariant" for r in recs)
-    batch.auto_approved_count = sum(r.triage_status == "auto_matched" for r in recs)
+    batch.auto_approved_count = sum(r.triage_status in AUTO_STATUSES for r in recs)
     batch.llm_calls = sum(r.judge_mode in ("live", "replay") for r in recs)
     batch.llm_cost_usd = round(sum(r.judge_cost_usd for r in recs), 6)
     batch.status = "completed"
@@ -358,7 +433,7 @@ def ingest_cases(session: Session, name: str, cases: Iterable[dict[str, Any] | R
 # ---------------------------------------------------------------------------
 # Queue reads (aggregates in SQL, rows one page at a time)
 # ---------------------------------------------------------------------------
-RESOLVED_STATUSES = ("auto_matched", "approved", "overridden", "rejected")
+RESOLVED_STATUSES = ("auto_matched", "auto_resolved", "approved", "overridden", "rejected")
 UNRESOLVED_STATUSES = ("needs_review", "blocked_invariant")
 
 
@@ -428,12 +503,13 @@ def approve(session: Session, record_id: int, role: str) -> VarianceRecord:
     if rec.triage_status not in OPEN_STATUSES:
         _deny(session, rec, role, "ALREADY_RESOLVED",
               f"Row is already {rec.triage_status}.", "approve")
-    if rec.triage_status == "blocked_invariant" and not _only_rbac_block(rec):
-        _deny(session, rec, role, "HARD_INVARIANT",
-              "Blocked by a hard invariant. Use Override & Reclassify (Finance Manager).",
-              "approve")
     if not rec.ai_proposed_action:
-        _deny(session, rec, role, "NO_PROPOSAL", "No proposal to approve.", "approve")
+        _deny(session, rec, role, "NO_PROPOSAL",
+              "No proposal to approve. Use Override & reclassify to choose an action.", "approve")
+    if rec.triage_status == "blocked_invariant" and not can_approve(rec):
+        _deny(session, rec, role, "HARD_INVARIANT",
+              "Blocked by a hard invariant: a payout can't be approved. Use Override & "
+              "reclassify (Finance Manager).", "approve")
     code = rbac_violation(role, rec.exposure_usd)
     if code:
         limit = ROLE_LIMITS_USD[role] or 0
@@ -466,7 +542,7 @@ def override(session: Session, record_id: int, role: str, new_action: str,
                            f"An override reason of at least {MIN_REASON_LEN} characters is required.")
     if new_action not in PROPOSED_ACTIONS:
         raise ActionDenied("BAD_ACTION", f"Unknown action {new_action!r}.")
-    if rec.triage_status not in OPEN_STATUSES:
+    if rec.triage_status not in OVERRIDABLE_STATUSES:
         _deny(session, rec, role, "ALREADY_RESOLVED",
               f"Row is already {rec.triage_status}.", "override")
     if rec.triage_status == "blocked_invariant" and role != "finance_manager":
@@ -493,7 +569,8 @@ def override(session: Session, record_id: int, role: str, new_action: str,
     write_audit(session, actor_role=role, action="OVERRIDE_RECLASSIFIED", variance_record_id=rec.id,
                 batch_id=rec.batch_id, previous_state=prev, new_state=rec.triage_status,
                 override_reason=reason,
-                detail={"from_action": rec.ai_proposed_action, "to_action": new_action})
+                detail={"from_action": rec.ai_proposed_action, "to_action": new_action,
+                        "reversed_auto": prev in AUTO_STATUSES})
     session.commit()
     session.refresh(rec)
     return rec

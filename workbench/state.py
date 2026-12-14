@@ -22,7 +22,7 @@ from engine.evals import run_suite
 from engine.feeds import ERP_FILE, POS_FILE, PROMO_FILE, cases_from_feeds, load_feed_dir
 from engine.llm_judge import LLMJudge
 from engine.pipeline import PrefetchedJudge, judge_concurrency, plan_judge_calls
-from engine.schemas import PROPOSED_ACTIONS, ROLE_LABELS, ROLE_LIMITS_USD
+from engine.schemas import ROLE_LABELS, ROLE_LIMITS_USD
 
 from . import services as svc
 from .db import ensure_schema
@@ -131,8 +131,7 @@ FLAG_TO_STATUS = {
     "all": None,
     "blocked_invariant": ("blocked_invariant",),
     "needs_review": ("needs_review",),
-    "auto_matched": ("auto_matched",),
-    "resolved": ("approved", "overridden", "rejected"),
+    "resolved": svc.RESOLVED_STATUSES,
 }
 
 
@@ -192,6 +191,8 @@ class WorkbenchState(rx.State):
     sel_resolved_by: str = ""
     override_action: str = "dispute_deduction"
     override_reason: str = ""
+    sel_actions: list[str] = []
+    sel_can_approve: bool = False
 
     # evals -----------------------------------------------------------------
     eval_running: bool = False
@@ -224,12 +225,12 @@ class WorkbenchState(rx.State):
         return int(100 * self.progress / self.progress_total) if self.progress_total else 0
 
     @rx.var
-    def action_options(self) -> list[str]:
-        return list(PROPOSED_ACTIONS)
+    def sel_is_open(self) -> bool:
+        return self.sel.status in svc.OVERRIDABLE_STATUSES
 
     @rx.var
-    def sel_is_open(self) -> bool:
-        return self.sel.status in ("needs_review", "blocked_invariant", "auto_matched")
+    def sel_is_auto(self) -> bool:
+        return self.sel.status in svc.AUTO_STATUSES
 
     @rx.var
     def sel_is_resolved(self) -> bool:
@@ -322,9 +323,9 @@ class WorkbenchState(rx.State):
         self.sel_description = r.title
         self.sel_tier1_status = r.tier1_status
         self.sel_resolved_by = ROLE_LABELS.get(r.resolved_by_role or "", "")
-        if r.ai_proposed_action in PROPOSED_ACTIONS:
-            others = [a for a in PROPOSED_ACTIONS if a != r.ai_proposed_action]
-            self.override_action = others[0]
+        self.sel_actions = svc.allowed_override_actions(r)
+        self.sel_can_approve = svc.can_approve(r)
+        self.override_action = svc.default_override_action(r)
         self.override_reason = ""
 
     # --------------------------------------------------------------- events
@@ -572,7 +573,7 @@ class WorkbenchState(rx.State):
                 self.processing = False
                 self._refresh()
             yield rx.toast.success(
-                f"{name}: {auto} auto-matched, {review} to review, {blocked} blocked · "
+                f"{name}: {auto} auto-resolved, {review} to review, {blocked} blocked · "
                 f"{calls} LLM calls", duration=5000)
         except Exception as e:  # noqa: BLE001
             if batch_id is not None:

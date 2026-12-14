@@ -87,6 +87,16 @@ expired promo. A test enforces that order.
   deletes nothing.
   Writers take a lock on a one-row chain head before they read the previous hash, so
   concurrent writers can't fork the chain (a 4-thread test checks this).
+* **Humans only see exceptions.** Auto-matched rows are final the moment they are ingested,
+  with no approve click. A row the judge reviewed is also resolved automatically
+  (`auto_resolved`) when every guardrail holds:
+  * the verdict came from a real model call, never the stub;
+  * every citation checked out;
+  * confidence is at least 0.90 (`AUTO_RESOLVE_MIN_CONFIDENCE`);
+  * the action pays nothing, or pays at most $500 (`AUTO_RESOLVE_MAX_PAYOUT_USD`).
+
+  Anything else stays in review. A human can still reverse an automatic resolution with an
+  override and a reason; the override is audited and can be exported as an eval case.
 * **Some blocks can't be paid out by anyone.** A duplicate settlement, a currency mismatch
   or a row that failed processing can be rejected or disputed, but no role can override it
   to `approve_settlement` or `apply_promo_credit`, whatever reason is given.

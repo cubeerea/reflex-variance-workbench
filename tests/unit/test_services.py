@@ -70,7 +70,8 @@ def test_hard_invariant_cannot_be_approved(session, stub_judge, seed_cases):
     _ingest(session, stub_judge, seed_cases)
     with pytest.raises(svc.ActionDenied) as e:
         svc.approve(session, _rec(session, "AV-08").id, "finance_manager")
-    assert e.value.code == "HARD_INVARIANT"
+    assert e.value.code == "NO_PROPOSAL"  # nothing to approve: the drawer hides the button
+    assert not svc.can_approve(_rec(session, "AV-08"))
 
 
 def test_override_requires_reason(session, stub_judge, seed_cases):
@@ -83,7 +84,7 @@ def test_override_requires_reason(session, stub_judge, seed_cases):
 
 def test_double_resolution_refused(session, stub_judge, seed_cases):
     _ingest(session, stub_judge, seed_cases)
-    rid = _rec(session, "AV-01").id
+    rid = _rec(session, "AV-18").id
     svc.approve(session, rid, "junior_analyst")
     with pytest.raises(svc.ActionDenied):
         svc.approve(session, rid, "junior_analyst")
@@ -150,4 +151,94 @@ def test_reset_archives_without_deleting(session, stub_judge, seed_cases):
     assert svc.reset_demo(session, "finance_manager") == 20
     assert svc.posted_settlement_ids(session) == set()
     assert len(session.exec(select(AuditLog)).all()) == n_audit + 1
+    assert svc.verify_audit_chain(session)[0]
+
+
+# --- Straight-through processing and blocked-row actions --------------------
+def test_auto_matched_rows_are_final_without_a_click(session, stub_judge, seed_cases):
+    _ingest(session, stub_judge, seed_cases)
+    rec = _rec(session, "AV-01")
+    assert rec.triage_status == "auto_matched"
+    assert (rec.resolved_action, rec.resolved_by_role) == ("approve_settlement", "system_ai")
+    assert not svc.can_approve(rec)
+    with pytest.raises(svc.ActionDenied) as e:
+        svc.approve(session, rec.id, "junior_analyst")
+    assert e.value.code == "ALREADY_RESOLVED"
+    # A human can still reverse it, with a reason, and it lands in the audit log.
+    rec = svc.override(session, rec.id, "finance_manager", "dispute_shortage",
+                       "retailer short-shipped two cartons, see BOL")
+    assert rec.triage_status == "overridden"
+    log = session.exec(select(AuditLog).where(AuditLog.action == "OVERRIDE_RECLASSIFIED")).one()
+    assert json.loads(log.detail)["reversed_auto"] is True
+
+
+def test_blocked_duplicate_proposal_can_be_approved(session, stub_judge, seed_cases):
+    _ingest(session, stub_judge, seed_cases)
+    rec = _rec(session, "AV-04")
+    assert rec.triage_status == "blocked_invariant" and rec.ai_proposed_action == "reject_duplicate"
+    assert svc.can_approve(rec)
+    rec = svc.approve(session, rec.id, "junior_analyst")
+    assert (rec.triage_status, rec.resolved_action) == ("approved", "reject_duplicate")
+
+
+def test_override_menu_never_offers_a_blocked_payout(session, stub_judge, seed_cases):
+    _ingest(session, stub_judge, seed_cases)
+    for cid in ("AV-04", "AV-08"):  # duplicate, currency mismatch
+        rec = _rec(session, cid)
+        allowed = svc.allowed_override_actions(rec)
+        assert not set(allowed) & svc.PAYING_ACTIONS
+        assert svc.default_override_action(rec) in allowed
+    # Every blocked row's default override goes through for a Finance Manager.
+    for rec in session.exec(select(VarianceRecord).where(
+            VarianceRecord.triage_status == "blocked_invariant")).all():
+        action = svc.default_override_action(rec)
+        out = svc.override(session, rec.id, "finance_manager", action,
+                           "reviewed with the retailer AR team")
+        assert out.triage_status in ("overridden", "rejected")
+
+
+def _judged(seed_cases, case_id, *, mode="live", confidence=0.95, action="dispute_deduction",
+            verified=True):
+    from engine.pipeline import reconcile
+    from engine.schemas import JudgeResult, JudgeVerdict
+
+    class FixedJudge:
+        def judge(self, case, t1):
+            v = JudgeVerdict(proposed_action=action, confidence=confidence, issue_codes=[],
+                             rationale="fixed", evidence_citations=[])
+            return JudgeResult(verdict=v, mode=mode, model="m", citations_verified=verified)
+
+    case = next(c for c in seed_cases if c.case_id == case_id)
+    return reconcile(case, FixedJudge())
+
+
+@pytest.mark.parametrize("kw,ok", [
+    ({}, True),                                        # confident, no payout
+    ({"confidence": 0.89}, False),                     # below the bar
+    ({"verified": False}, False),                      # citation didn't check out
+    ({"mode": "stub"}, False),                         # never without a real model
+    ({"action": "approve_settlement"}, False),         # AV-18 pays out $2,400 > $500
+])
+def test_auto_resolve_guardrails(seed_cases, kw, ok):
+    out = _judged(seed_cases, "AV-18", **kw)
+    assert (svc.auto_resolve_refusal(out) is None) is ok
+
+
+def test_small_confident_payout_auto_resolves(seed_cases):
+    out = _judged(seed_cases, "AV-20", action="approve_settlement")  # $600 exposure
+    assert svc.auto_resolve_refusal(out) == "pays out more than $500"
+    out.tier1.exposure_usd = 450.0
+    assert svc.auto_resolve_refusal(out) is None
+
+
+def test_auto_resolved_row_is_persisted_and_audited(session, seed_cases, monkeypatch):
+    case = next(c for c in seed_cases if c.case_id == "AV-18")
+    monkeypatch.setattr(svc, "reconcile", lambda *a, **k: _judged(seed_cases, "AV-18"))
+    monkeypatch.setattr(svc, "prefetch_judgements", lambda cases, judge, **k: judge)
+    from engine.llm_judge import LLMJudge
+    batch = svc.ingest_cases(session, "stp", [case], LLMJudge(mode="stub"))
+    rec = _rec(session, "AV-18")
+    assert rec.triage_status == "auto_resolved" and rec.resolved_by_role == "system_ai"
+    assert batch.auto_approved_count == 1 and batch.flagged_count == 0
+    assert session.exec(select(AuditLog).where(AuditLog.action == "AUTO_RESOLVED")).one()
     assert svc.verify_audit_chain(session)[0]

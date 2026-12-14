@@ -12,7 +12,8 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 TriageStatus = Literal[
-    "auto_matched", "needs_review", "blocked_invariant", "approved", "overridden", "rejected"
+    "auto_matched", "auto_resolved", "needs_review", "blocked_invariant", "approved",
+    "overridden", "rejected",
 ]
 ProposedAction = Literal[
     "approve_settlement", "dispute_shortage", "dispute_deduction",
