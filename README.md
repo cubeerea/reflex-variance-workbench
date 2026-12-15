@@ -7,7 +7,11 @@ teams. Deterministic rules decide first. Claude Opus 5.5 judges only the rows ru
 decide, and a controller can audit every step. The whole app is Python on [Reflex](https://reflex.dev).
 *Forward Deployed Engineer case study.*
 
-**Demo video:** [60-second Loom walkthrough](https://www.loom.com/share/e8bd0e789f5340b9adf38ebb8a3b7022)
+<a href="https://www.loom.com/share/e8bd0e789f5340b9adf38ebb8a3b7022">
+  <img src="docs/demo-preview.gif" alt="4-minute Loom walkthrough of the Variance Workbench" width="720">
+</a>
+
+▶ **[Watch the 4-minute demo on Loom](https://www.loom.com/share/e8bd0e789f5340b9adf38ebb8a3b7022)**
 
 ## How it works
 
