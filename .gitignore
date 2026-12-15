@@ -9,3 +9,20 @@ __pycache__/
 reflex.log
 .pytest_cache/
 .env
+
+# Reflex runtime data
+uploaded_files/
+.states/
+
+# Personal / local, not part of the app
+demo_data/
+CLAUDE.md
+AGENTS.md
+.claude/settings.local.json
+.claude/worktrees/
+
+# Editor and OS clutter
+.DS_Store
+.idea/
+.vscode/
+*.log
